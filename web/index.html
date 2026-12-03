@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Micromuseo del Cielo</title>
+<script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+<style>
+  #inicio{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(3,6,20,.92);font-family:sans-serif;color:#eef}
+  .card{max-width:440px;padding:28px;text-align:center}
+  .card h1{margin:0 0 12px}
+  .card p{line-height:1.5}
+  #btnInicio{margin-top:16px;padding:14px 28px;font-size:18px;border:0;border-radius:10px;background:#4dd0e1;color:#012;cursor:pointer}
+</style>
+<script>
+const THREE = AFRAME.THREE;
+const TOTAL = 3;
+const DATA = {
+  sol: {t: 'El Sol', x: 'Es una estrella que concentra cerca del 99.8 % de la masa del Sistema Solar. Su superficie ronda los 5,500 °C y su luz tarda unos 8 minutos en llegar a la Tierra.'},
+  planeta: {t: 'Saturno', x: 'Es el segundo planeta más grande. Sus anillos son de hielo y roca, y miden cientos de miles de kilometros de ancho con un grosor de apenas decenas de metros.'},
+  cohete: {t: 'El cohete', x: 'Avanza expulsando gases hacia atras, por la tercera ley de Newton. Para escapar de la gravedad terrestre necesita alcanzar unos 11.2 km/s.'}
+};
+const BIENVENIDA = 'Bienvenido al Micromuseo del Cielo\n\nEmpieza con el cohete que tienes enfrente. Luego gira para encontrar el planeta y, despues, el Sol. Apunta con el control y presiona el gatillo sobre cada uno. Los botones de abajo silencian el sonido o reinician el recorrido.';
+const CIERRE = '¡Recorrido completo!\n\nExploraste el Sol, Saturno y el cohete. El universo es enorme y apenas empezamos a conocerlo.\n\nPulsa Reiniciar para volver a empezar.';
+
+const M = {
+  ctx: null, master: null, visited: new Set(), muted: false,
+  panel(txt){ document.getElementById('panel').setAttribute('text', 'value', txt); },
+  show(title, body){ this.panel(title + '\n\n' + body + '\n\nObjetos explorados: ' + this.visited.size + ' de ' + TOTAL); },
+  startAudio(){
+    if(!this.ctx){
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.4;
+      this.master.connect(this.ctx.destination);
+      this.ambient();
+    }
+    this.ctx.resume();
+  },
+  pan(pos){
+    const p = this.ctx.createPanner();
+    p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = 1;
+    if(p.positionX){ p.positionX.value = pos.x; p.positionY.value = pos.y; p.positionZ.value = pos.z; }
+    p.connect(this.master);
+    return p;
+  },
+  ambient(){
+    const c = this.ctx;
+    [55, 82.41].forEach(f => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.frequency.value = f; g.gain.value = 0.05;
+      o.connect(g); g.connect(this.master); o.start();
+    });
+    // zumbido suave y espacial que sale del Sol
+    const o = c.createOscillator(), g = c.createGain();
+    o.frequency.value = 220; g.gain.value = 0.03;
+    const sunPos = new THREE.Vector3();
+    document.getElementById('sol').object3D.getWorldPosition(sunPos);
+    o.connect(g); g.connect(this.pan(sunPos)); o.start();
+  },
+  chime(freq, pos){
+    const c = this.ctx, t = c.currentTime, panner = this.pan(pos);
+    [freq, freq * 2].forEach((f, i) => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(i ? 0.08 : 0.25, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.6);
+      o.connect(g); g.connect(panner);
+      o.start(t); o.stop(t + 1.7);
+    });
+  },
+  fanfare(){
+    const c = this.ctx;
+    [523, 659, 784, 1047].forEach((f, i) => {
+      const t = c.currentTime + i * 0.18, o = c.createOscillator(), g = c.createGain();
+      o.type = 'triangle'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.2, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+      o.connect(g); g.connect(this.master);
+      o.start(t); o.stop(t + 1);
+    });
+  },
+  select(el){
+    if(!this.ctx) return;
+    const key = el.id, first = !this.visited.has(key);
+    this.visited.add(key);
+    const pos = new THREE.Vector3(); el.object3D.getWorldPosition(pos);
+    this.chime(el.components.item.data.freq, pos);
+    el.emit('pulse');
+    this.moverHud(el);
+    el.querySelector('.halo').setAttribute('visible', true);
+    this.show(DATA[key].t, DATA[key].x);
+    if(first && this.visited.size === TOTAL){
+      setTimeout(() => { this.panel(CIERRE); this.fanfare(); }, 2500);
+    }
+  },
+  moverHud(el){
+    // El panel y los botones se giran hacia el objeto seleccionado
+    const a = el.components.orbita.data.angulo;
+    document.getElementById('hud').object3D.rotation.y = -THREE.MathUtils.degToRad(a);
+  },
+  reset(){
+    document.getElementById('hud').object3D.rotation.y = 0;
+    this.visited.clear();
+    document.querySelectorAll('.halo').forEach(h => h.setAttribute('visible', false));
+    this.panel(BIENVENIDA);
+  },
+  toggleMute(){
+    this.muted = !this.muted;
+    if(this.master) this.master.gain.value = this.muted ? 0 : 0.4;
+    document.getElementById('txtSonido').setAttribute('text', 'value',
+      this.muted ? 'Sonido: silenciado' : 'Sonido: activado');
+  }
+};
+
+// Coloca un objeto en un círculo alrededor del usuario, mirando al centro
+AFRAME.registerComponent('orbita', {
+  schema: {angulo: {type: 'number'}, radio: {type: 'number', default: 2.8}, y: {type: 'number', default: 1.4}},
+  init(){
+    const a = THREE.MathUtils.degToRad(this.data.angulo), r = this.data.radio;
+    this.el.object3D.position.set(r * Math.sin(a), this.data.y, -r * Math.cos(a));
+    this.el.object3D.rotation.y = -a;
+  }
+});
+// Ajusta cualquier GLB a un tamaño y lo centra; si carga, quita la forma de respaldo
+AFRAME.registerComponent('ajustar', {
+  schema: {tam: {type: 'number', default: 1}},
+  init(){ this.el.addEventListener('model-loaded', () => this.fit()); },
+  fit(){
+    const el = this.el, o = el.object3D, mesh = el.getObject3D('mesh'), parent = el.parentNode;
+    if(!mesh) return;
+    o.position.set(0, 0, 0); o.scale.set(1, 1, 1);
+    parent.object3D.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(parent.object3D.matrixWorld).invert();
+    const box = new THREE.Box3();
+    mesh.traverse(n => {
+      if(n.isMesh){
+        n.geometry.computeBoundingBox();
+        box.union(n.geometry.boundingBox.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, n.matrixWorld)));
+      }
+    });
+    const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+    const k = this.data.tam / Math.max(size.x, size.y, size.z);
+    o.scale.setScalar(k);
+    o.position.copy(c).multiplyScalar(-k);
+    parent.querySelectorAll('.respaldo').forEach(n => n.parentNode.removeChild(n));
+  }
+});
+AFRAME.registerComponent('item', {
+  schema: {freq: {type: 'number', default: 440}},
+  init(){ this.el.addEventListener('click', () => M.select(this.el)); }
+});
+AFRAME.registerComponent('boton', {
+  schema: {accion: {type: 'string'}},
+  init(){
+    this.el.addEventListener('click', () => {
+      if(this.data.accion === 'sonido') M.toggleMute(); else M.reset();
+    });
+  }
+});
+// Mantiene el oyente de audio donde está la cabeza del usuario
+AFRAME.registerComponent('listener-sync', {
+  init(){ this.p = new THREE.Vector3(); this.f = new THREE.Vector3(); this.u = new THREE.Vector3(); },
+  tick(){
+    const cam = this.el.camera;
+    if(!M.ctx || !cam) return;
+    const L = M.ctx.listener;
+    cam.updateMatrixWorld();
+    this.p.setFromMatrixPosition(cam.matrixWorld);
+    this.f.set(0, 0, -1).transformDirection(cam.matrixWorld);
+    this.u.set(0, 1, 0).transformDirection(cam.matrixWorld);
+    if(L.positionX){
+      L.positionX.value = this.p.x; L.positionY.value = this.p.y; L.positionZ.value = this.p.z;
+      L.forwardX.value = this.f.x; L.forwardY.value = this.f.y; L.forwardZ.value = this.f.z;
+      L.upX.value = this.u.x; L.upY.value = this.u.y; L.upZ.value = this.u.z;
+    }
+  }
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+  const scene = document.querySelector('a-scene');
+  // Estrellas fijas (sin parpadeo)
+  for(let i = 0; i < 120; i++){
+    const a = Math.random() * Math.PI * 2, y = Math.random() * 0.95 + 0.05;
+    const r = Math.sqrt(1 - y * y) * 5.8;
+    const s = document.createElement('a-sphere');
+    s.setAttribute('radius', 0.025);
+    s.setAttribute('material', 'shader: flat; color: #ffffff');
+    s.setAttribute('position', (Math.cos(a) * r) + ' ' + (y * 5.8) + ' ' + (Math.sin(a) * r));
+    scene.appendChild(s);
+  }
+  document.getElementById('btnInicio').addEventListener('click', () => {
+    M.startAudio();
+    document.getElementById('inicio').style.display = 'none';
+  });
+});
+</script>
+</head>
+<body>
+
+<div id="inicio">
+  <div class="card">
+    <h1>Micromuseo del Cielo</h1>
+    <p>Una visita breve por tres objetos astronómicos. Pulsa el botón para activar el audio y después usa el ícono de lentes (abajo a la derecha) para entrar en realidad virtual.</p>
+    <button id="btnInicio">Iniciar experiencia</button>
+  </div>
+</div>
+
+<a-scene listener-sync cursor="rayOrigin: mouse" raycaster="objects: .clickable, .clickable *">
+
+  <!-- Sala -->
+  <a-sphere radius="6" material="shader: flat; color: #050a1f; side: back"></a-sphere>
+  <a-circle radius="4" rotation="-90 0 0" material="color: #1a2447; roughness: 1"></a-circle>
+  <a-light type="ambient" color="#8899cc" intensity="0.7"></a-light>
+  <a-light type="point" position="0 3.2 0" intensity="1"></a-light>
+
+  <a-entity position="0 0 0">
+    <a-entity camera look-controls position="0 1.6 0"></a-entity>
+    <!-- <a-entity camera look-controls wasd-controls position="0 1.6 0"></a-entity> -->
+    <a-entity laser-controls="hand: left" raycaster="objects: .clickable, .clickable *; far: 8"></a-entity>
+    <a-entity laser-controls="hand: right" raycaster="objects: .clickable, .clickable *; far: 8"></a-entity>
+  </a-entity>
+
+  <!-- HUD: panel y botones; se giran hacia el objeto que seleccionas -->
+  <a-entity id="hud">
+    <a-entity position="0 2.6 -2.4">
+      <a-plane width="3.3" height="1.6" material="shader: flat; color: #0b1330; opacity: 0.92"></a-plane>
+      <a-entity id="panel" position="0 0 0.01"
+        text="value: Bienvenido al Micromuseo del Cielo; align: center; width: 3; wrapCount: 42; color: #ffffff"></a-entity>
+    </a-entity>
+    <a-box class="clickable" boton="accion: sonido" position="-0.65 1 -1.6" rotation="-30 0 0" width="1" height="0.28" depth="0.05" color="#233a7a">
+      <a-entity id="txtSonido" position="0 0 0.03" text="value: Sonido: activado; align: center; width: 1.8; color: #ffffff"></a-entity>
+    </a-box>
+    <a-box class="clickable" boton="accion: reiniciar" position="0.65 1 -1.6" rotation="-30 0 0" width="1" height="0.28" depth="0.05" color="#7a2340">
+      <a-entity position="0 0 0.03" text="value: Reiniciar; align: center; width: 1.8; color: #ffffff"></a-entity>
+    </a-box>
+  </a-entity>
+
+  <!-- Círculo de objetos-->
+  <a-entity id="cohete" class="clickable" item="freq: 659" orbita="angulo: 0"
+    animation__pulse="property: scale; from: 1 1 1; to: 1.25 1.25 1.25; dur: 250; dir: alternate; loop: 2; startEvents: pulse">
+    <a-entity gltf-model="assets/modelos/cohete.glb" ajustar="tam: 1.2"></a-entity>
+    <a-ring class="halo" visible="false" radius-inner="0.8" radius-outer="0.86" material="shader: flat; color: #4dd0e1"></a-ring>
+  </a-entity>
+
+  <a-entity id="planeta" class="clickable" item="freq: 523" orbita="angulo: 120"
+    animation__pulse="property: scale; from: 1 1 1; to: 1.25 1.25 1.25; dur: 250; dir: alternate; loop: 2; startEvents: pulse">
+    <a-sphere class="respaldo" radius="0.35" material="color: #d9b77a; roughness: 0.9"></a-sphere>
+    <a-ring class="respaldo" radius-inner="0.5" radius-outer="0.75" rotation="-70 0 0" material="color: #bfa275; side: double"></a-ring>
+    <a-entity gltf-model="assets/modelos/planeta.glb" ajustar="tam: 1.2"></a-entity>
+    <a-ring class="halo" visible="false" radius-inner="0.85" radius-outer="0.91" material="shader: flat; color: #4dd0e1"></a-ring>
+  </a-entity>
+
+  <a-entity id="sol" class="clickable" item="freq: 392" orbita="angulo: 240"
+    animation__pulse="property: scale; from: 1 1 1; to: 1.25 1.25 1.25; dur: 250; dir: alternate; loop: 2; startEvents: pulse">
+    <a-sphere class="respaldo" radius="0.45" material="shader: flat; color: #ffb300"></a-sphere>
+    <a-entity gltf-model="assets/modelos/sol.glb" ajustar="tam: 1.2"></a-entity>
+    <a-ring class="halo" visible="false" radius-inner="0.8" radius-outer="0.86" material="shader: flat; color: #4dd0e1"></a-ring>
+  </a-entity>
+
+</a-scene>
+</body>
+</html>
